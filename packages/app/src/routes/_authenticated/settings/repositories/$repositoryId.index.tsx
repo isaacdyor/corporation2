@@ -11,6 +11,7 @@ import {
 	Loader2,
 	Pencil,
 	RefreshCw,
+	Square,
 	Trash2,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -102,6 +103,15 @@ function RepositoryDetail({
 				toast.error(error.message);
 			},
 		});
+	const { mutate: cancelSnapshotBuild, isPending: isCancellingSnapshotBuild } =
+		useConvexTanstackMutation(api.snapshot.cancelSnapshotBuild, {
+			onSuccess: () => {
+				toast.success("Stopping build...");
+			},
+			onError: (error) => {
+				toast.error(error.message);
+			},
+		});
 
 	const { mutate: removeRepository, isPending: isDeleting } =
 		useConvexTanstackMutation(api.repositories.delete, {
@@ -172,6 +182,25 @@ function RepositoryDetail({
 						</Button>
 						<TooltipContent>Fresh setup from scratch</TooltipContent>
 					</Tooltip>
+					{isBuilding && (
+						<Tooltip>
+							<Button
+								disabled={isCancellingSnapshotBuild}
+								onClick={() =>
+									cancelSnapshotBuild({
+										environmentId: defaultEnvironment._id,
+									})
+								}
+								render={<TooltipTrigger />}
+								size="sm"
+								variant="destructive"
+							>
+								<Square className="size-4" />
+								{isCancellingSnapshotBuild ? "Stopping..." : "Stop Build"}
+							</Button>
+							<TooltipContent>Stop the running snapshot build</TooltipContent>
+						</Tooltip>
+					)}
 					<Link
 						params={{ repositoryId: repository._id }}
 						to="/settings/repositories/$repositoryId/edit"
