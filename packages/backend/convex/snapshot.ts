@@ -2,7 +2,7 @@ import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import { internalMutation } from "./_generated/server";
+import { internalMutation, internalQuery } from "./_generated/server";
 import { authedMutation, authedQuery } from "./functions";
 import { snapshotTypeValidator } from "./schema";
 
@@ -183,6 +183,43 @@ export const createSnapshot = authedMutation({
 	},
 });
 
+export const cancelSnapshotBuild = authedMutation({
+	args: {
+		environmentId: v.id("environments"),
+	},
+	handler: async (ctx, args) => {
+		const environment = await ctx.db.get(args.environmentId);
+		if (!environment || environment.userId !== ctx.userId) {
+			throw new ConvexError("Environment not found");
+		}
+
+		const latestSnapshot = await ctx.db
+			.query("snapshots")
+			.withIndex("by_environment_and_startedAt", (q) =>
+				q.eq("environmentId", args.environmentId)
+			)
+			.order("desc")
+			.first();
+		if (!latestSnapshot || latestSnapshot.status !== "building") {
+			throw new ConvexError("No snapshot build is currently running");
+		}
+
+		if (!latestSnapshot.cancellationRequestedAt) {
+			await ctx.db.patch(latestSnapshot._id, {
+				cancellationRequestedAt: Date.now(),
+			});
+		}
+
+		await ctx.scheduler.runAfter(
+			0,
+			internal.snapshotActions.cancelBuildSandbox,
+			{
+				snapshotId: latestSnapshot._id,
+			}
+		);
+	},
+});
+
 export const startSnapshot = internalMutation({
 	args: {
 		snapshotId: v.id("snapshots"),
@@ -205,6 +242,44 @@ export const startSnapshot = internalMutation({
 		}
 
 		return snapshot._id;
+	},
+});
+
+export const getBuildState = internalQuery({
+	args: {
+		snapshotId: v.id("snapshots"),
+	},
+	handler: async (ctx, args) => {
+		const snapshot = await ctx.db.get(args.snapshotId);
+		if (!snapshot) {
+			throw new ConvexError("Snapshot not found");
+		}
+
+		return {
+			status: snapshot.status,
+			cancellationRequested: Boolean(snapshot.cancellationRequestedAt),
+			buildSandboxId: snapshot.buildSandboxId ?? null,
+		};
+	},
+});
+
+export const setBuildSandboxId = internalMutation({
+	args: {
+		snapshotId: v.id("snapshots"),
+		sandboxId: v.string(),
+	},
+	handler: async (ctx, args) => {
+		const snapshot = await ctx.db.get(args.snapshotId);
+		if (!snapshot) {
+			throw new ConvexError("Snapshot not found");
+		}
+		if (snapshot.status !== "building") {
+			return;
+		}
+
+		await ctx.db.patch(args.snapshotId, {
+			buildSandboxId: args.sandboxId,
+		});
 	},
 });
 

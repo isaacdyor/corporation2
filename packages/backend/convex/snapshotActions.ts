@@ -26,6 +26,7 @@ import {
 const BASE_TEMPLATE = "corporation-base";
 const SNAPSHOT_ERROR_MAX_LENGTH = 2000;
 const LOG_FLUSH_INTERVAL_MS = 2500;
+const BUILD_CANCELLED_ERROR = "Build cancelled by user";
 
 type SnapshotReporter = {
 	appendLog: (chunk: string) => void;
@@ -100,7 +101,11 @@ async function runTrackedSnapshot(
 		snapshotId: Id<"snapshots">;
 		type: "setup" | "update";
 		environmentId: Id<"environments">;
-		execute: (reporter: SnapshotReporter) => Promise<SnapshotResult>;
+		execute: (opts: {
+			reporter: SnapshotReporter;
+			snapshotId: Id<"snapshots">;
+			throwIfCancellationRequested: () => Promise<void>;
+		}) => Promise<SnapshotResult>;
 	}
 ): Promise<void> {
 	const snapshotId = await ctx.runMutation(internal.snapshot.startSnapshot, {
@@ -110,9 +115,26 @@ async function runTrackedSnapshot(
 	});
 
 	const reporter = createSnapshotReporter(ctx, snapshotId);
+	const throwIfCancellationRequested = async () => {
+		const buildState = await ctx.runQuery(internal.snapshot.getBuildState, {
+			snapshotId,
+		});
+		if (buildState.status !== "building") {
+			throw new Error("Snapshot is not building");
+		}
+		if (buildState.cancellationRequested) {
+			throw new Error(BUILD_CANCELLED_ERROR);
+		}
+	};
 
 	try {
-		const result = await args.execute(reporter);
+		await throwIfCancellationRequested();
+		const result = await args.execute({
+			reporter,
+			snapshotId,
+			throwIfCancellationRequested,
+		});
+		await throwIfCancellationRequested();
 
 		try {
 			await reporter.close();
@@ -143,6 +165,10 @@ async function runTrackedSnapshot(
 			status: "error",
 			error: formatSnapshotError(error),
 		});
+		const message = error instanceof Error ? error.message : String(error);
+		if (message === BUILD_CANCELLED_ERROR) {
+			return;
+		}
 		throw error;
 	} finally {
 		await ctx.runMutation(internal.environments.completeSnapshotBuild, {
@@ -173,7 +199,11 @@ export const buildSnapshot = internalAction({
 			snapshotId: request.snapshotId,
 			type: request.type,
 			environmentId: request.environmentId,
-			execute: async (reporter) => {
+			execute: async ({
+				reporter,
+				snapshotId,
+				throwIfCancellationRequested,
+			}) => {
 				const nangoSecretKey = process.env.NANGO_SECRET_KEY;
 				if (!nangoSecretKey) {
 					throw new Error("Missing NANGO_SECRET_KEY env var");
@@ -203,6 +233,11 @@ export const buildSnapshot = internalAction({
 						envs: aiEnvs,
 						network: { allowPublicTraffic: true },
 					});
+					await ctx.runMutation(internal.snapshot.setBuildSandboxId, {
+						snapshotId,
+						sandboxId: sandbox.sandboxId,
+					});
+					await throwIfCancellationRequested();
 
 					const safeWorkdir = quoteShellArg(workdir);
 					await runRootCommand(
@@ -219,6 +254,11 @@ export const buildSnapshot = internalAction({
 						envs: aiEnvs,
 						network: { allowPublicTraffic: true },
 					});
+					await ctx.runMutation(internal.snapshot.setBuildSandboxId, {
+						snapshotId,
+						sandboxId: sandbox.sandboxId,
+					});
+					await throwIfCancellationRequested();
 
 					await runRootCommand(
 						sandbox,
@@ -233,6 +273,7 @@ export const buildSnapshot = internalAction({
 				}
 
 				// Shared: write env files, run command, get commit SHA
+				await throwIfCancellationRequested();
 				await writeEnvFiles(sandbox, environment, workdir);
 				appendLog("Environment files written.\n");
 
@@ -240,6 +281,7 @@ export const buildSnapshot = internalAction({
 					request.type === "update"
 						? environment.updateCommand
 						: environment.setupCommand;
+				await throwIfCancellationRequested();
 				await runRootCommand(sandbox, installCommand, {
 					cwd: workdir,
 					timeoutMs: REPO_SYNC_TIMEOUT_MS,
@@ -247,6 +289,7 @@ export const buildSnapshot = internalAction({
 					onStderr: appendLog,
 				});
 
+				await throwIfCancellationRequested();
 				const shaResult = await runRootCommand(sandbox, "git rev-parse HEAD", {
 					cwd: workdir,
 				});
@@ -254,6 +297,7 @@ export const buildSnapshot = internalAction({
 
 				// Setup-only: boot all servers
 				if (request.type === "setup") {
+					await throwIfCancellationRequested();
 					await Promise.all([
 						bootServer(sandbox, {
 							sessionName: DEV_SERVER_SESSION_NAME,
@@ -277,6 +321,7 @@ export const buildSnapshot = internalAction({
 
 				// Shared: create snapshot and cleanup
 				try {
+					await throwIfCancellationRequested();
 					reporter.appendLog("Creating snapshot...\n");
 					const snapshot = await sandbox.createSnapshot();
 					reporter.appendLog(`Snapshot created: ${snapshot.snapshotId}\n`);
@@ -294,5 +339,29 @@ export const buildSnapshot = internalAction({
 				}
 			},
 		});
+	},
+});
+
+export const cancelBuildSandbox = internalAction({
+	args: {
+		snapshotId: v.id("snapshots"),
+	},
+	handler: async (ctx, args) => {
+		const buildState = await ctx.runQuery(internal.snapshot.getBuildState, {
+			snapshotId: args.snapshotId,
+		});
+		if (buildState.status !== "building" || !buildState.cancellationRequested) {
+			return;
+		}
+
+		if (!buildState.buildSandboxId) {
+			return;
+		}
+
+		try {
+			await Sandbox.kill(buildState.buildSandboxId);
+		} catch (error) {
+			console.error("Failed to kill snapshot build sandbox", error);
+		}
 	},
 });
