@@ -237,13 +237,13 @@ function eventsToEntries(events: SessionEvent[]): TimelineEntry[] {
 							time,
 							toolName: (update.title as string) ?? "tool",
 							toolInput:
-								update.rawInput != null
-									? JSON.stringify(update.rawInput, null, 2)
-									: undefined,
+								update.rawInput == null
+									? undefined
+									: JSON.stringify(update.rawInput, null, 2),
 							toolOutput:
-								update.rawOutput != null
-									? JSON.stringify(update.rawOutput, null, 2)
-									: undefined,
+								update.rawOutput == null
+									? undefined
+									: JSON.stringify(update.rawOutput, null, 2),
 							toolStatus: (update.status as string) ?? "in_progress",
 						};
 						toolEntryMap.set(toolCallId, entry);

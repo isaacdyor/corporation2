@@ -549,4 +549,5 @@ const del = authedMutation({
 		}
 	},
 });
+
 export { del as delete };
