@@ -185,6 +185,7 @@ const del = authedMutation({
 		await ctx.db.delete(args.id);
 	},
 });
+
 export { del as delete };
 
 export const internalGetByGithubRepoId = internalQuery({

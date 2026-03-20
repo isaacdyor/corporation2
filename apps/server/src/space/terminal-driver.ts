@@ -380,13 +380,13 @@ async function ensureTerminalOnce(
 		}
 		if (cols !== undefined || rows !== undefined) {
 			const updatedCols =
-				cols !== undefined
-					? normalizeTerminalDimension(cols, existingTerminal.cols)
-					: existingTerminal.cols;
+				cols === undefined
+					? existingTerminal.cols
+					: normalizeTerminalDimension(cols, existingTerminal.cols);
 			const updatedRows =
-				rows !== undefined
-					? normalizeTerminalDimension(rows, existingTerminal.rows)
-					: existingTerminal.rows;
+				rows === undefined
+					? existingTerminal.rows
+					: normalizeTerminalDimension(rows, existingTerminal.rows);
 			await tx
 				.update(terminals)
 				.set({
